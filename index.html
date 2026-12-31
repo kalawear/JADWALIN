@@ -7,6 +7,7 @@
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23347BD4'/%3E%3Crect x='52' y='19' width='18' height='18' rx='4' fill='white'/%3E%3Crect x='52' y='41' width='18' height='18' rx='4' fill='white'/%3E%3Crect x='52' y='63' width='18' height='18' rx='4' fill='white'/%3E%3Crect x='30' y='63' width='18' height='18' rx='4' fill='%23FFE066'/%3E%3C/svg%3E">
 <title>Jadwalin — Teman Belajar, Jadwal &amp; Kelas Pintar</title>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
 :root{
   --paper:#EDF4FC;--card:#FFFFFF;--ink:#102B50;--muted:#5B6D8A;--line:#D6E2F0;
@@ -532,7 +533,6 @@ label{display:grid;gap:5px;font-weight:700;font-size:13px}
         <p id="aerr" class="muted" role="alert" style="margin:0;color:#c0392b" hidden></p>
         <button class="btn btn-lg" id="authSubmit" type="submit">Daftar &amp; Mulai Kenalan</button>
         <button class="ghost" id="authModeToggle" type="button">Sudah punya akun? Masuk</button>
-        <button class="ghost" id="demoBtn" type="button">Langsung masuk ke Beranda (Demo)</button>
       </form>
     </div>
   </div>
@@ -922,7 +922,7 @@ label{display:grid;gap:5px;font-weight:700;font-size:13px}
       <input type="number" id="setTarget" min="1" max="10" style="width:76px">
     </div>
     <div style="display:flex;justify-content:space-between;gap:8px;margin-top:18px;flex-wrap:wrap">
-      <button class="btn btn-danger" id="setResetDemo" type="button">Reset Data Demo</button>
+      <button class="btn btn-danger" id="setResetDemo" type="button">Reset Data</button>
       <button class="ghost" id="setLogout" type="button">Keluar ke Landing</button>
     </div>
   </div>
@@ -1299,18 +1299,9 @@ function toggleTheme(){
 }
 $("themeBtnLand").onclick = toggleTheme;
 
-/* ===== AUTH: SIGN UP + LOGIN (FIXED) ===== */
+/* ===== AUTH: SIGN UP + LOGIN (SUPABASE ONLY, TANPA DEMO) ===== */
 var authMode = "signup";
-var AUTH_KEY = "jadwalin.local.accounts.v1";
 
-function readLocalAccounts(){
-  try { return JSON.parse(localStorage.getItem(AUTH_KEY)) || {}; }
-  catch(err){ return {}; }
-}
-function writeLocalAccounts(acc){
-  try { localStorage.setItem(AUTH_KEY, JSON.stringify(acc)); return true; }
-  catch(err){ return false; }
-}
 function aerr(t){
   var a = $("aerr"); if(!a) return;
   a.textContent = t || "";
@@ -1343,7 +1334,6 @@ function setAuthMode(mode){
   $("authSubmit").textContent = isSignup ? "Daftar & Mulai Kenalan" : "Masuk";
   $("authSubmit").disabled = false;
   $("authModeToggle").textContent = isSignup ? "Sudah punya akun? Masuk" : "Belum punya akun? Daftar";
-  $("demoBtn").hidden = !isSignup;
   $("authPassword").value = "";
 }
 
@@ -1385,34 +1375,6 @@ function enterSupabaseUser(u, nm, isNew){
   });
 }
 
-function finishLocalAuth(mode, email, password, nm){
-  var accounts = readLocalAccounts();
-  if(mode === "signup"){
-    if(!nm){ aerr("Masukkan nama panggilan terlebih dahulu."); return false; }
-    if(accounts[email]){ aerr("Email ini sudah terdaftar di perangkat ini. Silakan masuk."); setAuthMode("login"); return false; }
-    accounts[email] = { name: nm, password: password };
-    if(!writeLocalAccounts(accounts)){ aerr("Penyimpanan browser gagal."); return false; }
-    S.profile.name = nm;
-    S.profile.email = email;
-    save();
-    logLoginToSheet({ mode: "signup", email: email, name: nm, cls: S.profile.kelas || "" });
-    liquidTransition("Menyiapkan Sesi Kenalan...", function(){ OBA = { nama: S.profile.name }; startOb(); });
-    return true;
-  } else {
-    var acc = accounts[email];
-    if(!acc || acc.password !== password){
-      aerr("Email atau password belum cocok.");
-      return false;
-    }
-    S.profile.name = acc.name;
-    S.profile.email = email;
-    save();
-    logLoginToSheet({ mode: "login", email: email, name: acc.name, cls: S.profile.kelas || "" });
-    liquidTransition("Selamat datang kembali...", function(){ views("app"); setTabNow("beranda"); });
-    return true;
-  }
-}
-
 $("aform").onsubmit = function(e){
   e.preventDefault();
   aerr("");
@@ -1445,7 +1407,7 @@ $("aform").onsubmit = function(e){
   }
 
   if(!sb){
-    finishLocalAuth(modeNow, email, password, nm);
+    aerr("Koneksi Supabase belum siap. Pastikan skrip CDN Supabase sudah terpasang dan halaman terhubung ke internet.");
     resetBtn();
     return;
   }
@@ -1482,20 +1444,13 @@ $("aform").onsubmit = function(e){
       }
     });
   }).catch(function(err){
-    var msg = String((err && err.message) || "");
-    if(/fetch|network|load failed|cors/i.test(msg)){
-      finishLocalAuth(modeNow, email, password, nm);
-    } else {
-      aerr(niceAuthErr(msg));
-    }
+    var msg = String((err && err.message) || "Terjadi kesalahan saat masuk.");
+    aerr(niceAuthErr(msg));
   }).finally(function(){
     resetBtn();
   });
 };
 
-$("demoBtn").onclick = function(){
-  liquidTransition("Masuk ke Beranda...", function(){ views("app"); setTab("beranda"); });
-};
 setAuthMode("signup");
 if(sb){
   sb.auth.getSession().then(function(r){
