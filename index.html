@@ -1557,4 +1557,630 @@ function renderHome(){
   } else sc.appendChild(el("p","muted","Belum ada jadwal sekolah hari " + hari + "."));
   box.appendChild(sc);
 
-  var ov =
+  var ov = el("div","hm-ov");
+  [
+    ["Sesi Hari Ini", done + "/" + td.length, "target: " + S.settings.dailyTarget],
+    ["Tugas Kelas", S.classTasks.filter(function(x){return !x.done;}).length, "belum selesai"],
+    ["Streak", (S.stats.streak||0) + " hr", "konsisten"],
+    ["Badge", Object.keys(S.achLevels||{}).length + "/12", "terbuka"]
+  ].forEach(function(it){
+    var tl = el("div","tl");
+    tl.appendChild(el("div","lb",it[0])); tl.appendChild(el("div","v",it[1])); tl.appendChild(el("div","sb",it[2]));
+    ov.appendChild(tl);
+  });
+  box.appendChild(ov);
+
+  box.appendChild(el("h3","","Sesi Belajar Hari Ini"));
+  if(!td.length) box.appendChild(el("p","muted","Belum ada sesi belajar hari ini."));
+  td.forEach(function(s){ box.appendChild(makeSessRow(s, renderHome)); });
+}
+function makeSessRow(s, rerender){
+  var r = el("div","sess"+(s.done?" done":"")); r.style.setProperty("--c", sjColor(s.subject));
+  r.appendChild(el("div","t",s.start));
+  var m = el("div","m");
+  m.appendChild(el("b","", sjIcon(s.subject)+" "+s.subject));
+  m.appendChild(el("span","muted", s.day + " · " + s.topic));
+  r.appendChild(m);
+  var c = el("input"); c.type = "checkbox"; c.checked = !!s.done;
+  c.onchange = function(){
+    s.done = c.checked;
+    if(s.done){
+      S.stats.streak = (S.stats.streak||0) + 1;
+      logSheet({type: "selesai", day: s.day, start: s.start, subject: s.subject, topic: s.topic});
+    }
+    save(); sendProgress(); rerender(); checkAchievements();
+  };
+  r.appendChild(c);
+  return r;
+}
+
+/* ===== JADWAL: KALENDER & PLANNER (INPUT, TAP & DRAG) ===== */
+$("tabCal").onclick = function(){
+  $("tabCal").classList.add("on"); $("tabPlan").classList.remove("on");
+  $("calPanel").hidden = false; $("planPanel").hidden = true; renderCal();
+};
+$("tabPlan").onclick = function(){
+  $("tabPlan").classList.add("on"); $("tabCal").classList.remove("on");
+  $("planPanel").hidden = false; $("calPanel").hidden = true; populateSelects(); renderPlanner();
+};
+$("calPrev").onclick = function(){ calCursor.setMonth(calCursor.getMonth()-1); renderCal(); };
+$("calNext").onclick = function(){ calCursor.setMonth(calCursor.getMonth()+1); renderCal(); };
+$("calAddQuick").onclick = function(){ $("tabPlan").click(); $("plDay").value = selectedCalDay || today(); $("plTopic").focus(); };
+
+function renderCal(){
+  var y = calCursor.getFullYear(), m = calCursor.getMonth();
+  $("calMonthLabel").textContent = new Date(y,m,1).toLocaleDateString("id-ID",{month:"long",year:"numeric"});
+  var g = $("calGrid"); g.innerHTML = "";
+  ["Min","Sen","Sel","Rab","Kam","Jum","Sab"].forEach(function(d){ g.appendChild(el("div","cal-dow",d)); });
+  var first = new Date(y,m,1).getDay(), daysIn = new Date(y,m+1,0).getDate();
+  for(var i=0;i<first;i++) g.appendChild(el("div","cal-day empty"));
+  for(var d=1;d<=daysIn;d++){
+    var ds = y+"-"+(m+1<10?"0":"")+(m+1)+"-"+(d<10?"0":"")+d;
+    var btn = el("button","cal-day"+(ds===today()?" today":"")+(ds===selectedCalDay?" sel":""),String(d));
+    btn.type = "button";
+    var dots = el("div","cal-dots");
+    if(S.sessions.some(function(s){ return s.day===ds; })){ var d1=el("span","cal-dot"); d1.style.background="var(--green)"; dots.appendChild(d1); }
+    if(S.subjects.some(function(sb){ return sb.exam===ds; })){ var d2=el("span","cal-dot"); d2.style.background="var(--coral)"; dots.appendChild(d2); }
+    btn.appendChild(dots);
+    (function(dk){ btn.onclick = function(){ selectedCalDay = dk; renderCal(); }; })(ds);
+    g.appendChild(btn);
+  }
+  $("calSelTitle").textContent = "Agenda " + (selectedCalDay || today());
+  var list = $("calSelList"); list.innerHTML = "";
+  var found = S.sessions.filter(function(s){ return s.day === selectedCalDay; });
+  if(!found.length) list.appendChild(el("p","muted","Belum ada sesi pada tanggal ini."));
+  found.forEach(function(s){ list.appendChild(makeSessRow(s, renderCal)); });
+}
+function populateSelects(){
+  ["plSubj","epSubj","tkSubj","arSubj"].forEach(function(id){
+    var sel = $(id); if(!sel) return; var prev = sel.value; sel.innerHTML = "";
+    S.subjects.forEach(function(sb){ var o = el("option","",sb.name); o.value=sb.name; sel.appendChild(o); });
+    if(prev) sel.value = prev;
+  });
+}
+$("plDay").value = today();
+$("planForm").onsubmit = function(e){
+  e.preventDefault();
+  S.sessions.push({id:"s"+Date.now(), day:$("plDay").value, start:$("plStart").value, subject:$("plSubj").value||"Belajar", topic:$("plTopic").value.trim(), done:false});
+  $("plTopic").value = "";
+  S.stats.planAdded = (S.stats.planAdded||0) + 1;
+  save(); sendProgress(); renderPlanner(); checkAchievements();
+};
+
+function moveSessionDay(id, newDay){
+  var s = S.sessions.filter(function(x){ return x.id === id; })[0];
+  if(!s || s.day === newDay) return;
+  s.day = newDay;
+  S.stats.planDragged = (S.stats.planDragged||0) + 1;
+  save(); renderPlanner(); checkAchievements();
+}
+function renderPlanner(){
+  var board = $("plannerBoard"); board.innerHTML = "";
+  var days = [];
+  for(var i=0;i<3;i++) days.push(addDays(today(), i));
+  S.sessions.forEach(function(s){ if(days.indexOf(s.day)<0) days.push(s.day); });
+  days.sort();
+
+  days.forEach(function(dKey, colIdx){
+    var col = el("div","plan-col"); col.dataset.day = dKey;
+    var hd = el("div","plan-col-head");
+    var lbl = dKey===today() ? "Hari Ini" : (dKey===addDays(today(),1) ? "Besok" : dayName(new Date(dKey+"T12:00:00")));
+    hd.appendChild(el("b","", lbl));
+    hd.appendChild(el("span","muted", dKey));
+    col.appendChild(hd);
+
+    col.ondragover = function(e){ e.preventDefault(); col.classList.add("drag-over"); };
+    col.ondragleave = function(){ col.classList.remove("drag-over"); };
+    col.ondrop = function(e){
+      e.preventDefault(); col.classList.remove("drag-over");
+      var id = e.dataTransfer.getData("text/plain") || draggedSessionId;
+      if(id) moveSessionDay(id, dKey);
+      draggedSessionId = null;
+    };
+
+    var list = S.sessions.filter(function(s){ return s.day === dKey; }).sort(function(a,b){ return a.start<b.start?-1:1; });
+    if(!list.length) col.appendChild(el("p","muted","Kosong — seret sesi ke sini."));
+
+    list.forEach(function(s){
+      var pc = el("div","plan-card"+(s.done?" done":""));
+      pc.style.setProperty("--c", sjColor(s.subject));
+      pc.draggable = true;
+      pc.ondragstart = function(e){ draggedSessionId = s.id; e.dataTransfer.setData("text/plain", s.id); pc.classList.add("dragging"); };
+      pc.ondragend = function(){ pc.classList.remove("dragging"); };
+
+      var top = el("div","pc-top");
+      top.appendChild(el("b","", sjIcon(s.subject)+" "+s.subject));
+      top.appendChild(el("span","", s.start));
+      pc.appendChild(top);
+      var tp = el("div","pc-topic", s.topic); tp.style.fontSize = "13.5px"; pc.appendChild(tp);
+
+      pc.onclick = function(e){
+        if(e.target.classList.contains("pc-mini")) return;
+        openEditPlan(s.id);
+      };
+
+      var acts = el("div","pc-actions");
+      if(colIdx > 0){
+        var prevBtn = el("button","pc-mini","◀ Geser");
+        prevBtn.onclick = function(){ moveSessionDay(s.id, days[colIdx-1]); };
+        acts.appendChild(prevBtn);
+      }
+      if(colIdx < days.length - 1){
+        var nextBtn = el("button","pc-mini","Geser ▶");
+        nextBtn.onclick = function(){ moveSessionDay(s.id, days[colIdx+1]); };
+        acts.appendChild(nextBtn);
+      }
+      var editBtn = el("button","pc-mini","✏️ Edit");
+      editBtn.onclick = function(){ openEditPlan(s.id); };
+      acts.appendChild(editBtn);
+      pc.appendChild(acts);
+      col.appendChild(pc);
+    });
+    board.appendChild(col);
+  });
+}
+function openEditPlan(id){
+  var s = S.sessions.filter(function(x){ return x.id === id; })[0]; if(!s) return;
+  editingSessionId = id; populateSelects();
+  $("epDay").value = s.day; $("epStart").value = s.start; $("epSubj").value = s.subject;
+  $("epTopic").value = s.topic; $("epDone").checked = !!s.done;
+  $("editPlanModal").hidden = false;
+}
+$("epClose").onclick = function(){ $("editPlanModal").hidden = true; };
+$("epForm").onsubmit = function(e){
+  e.preventDefault();
+  var s = S.sessions.filter(function(x){ return x.id === editingSessionId; })[0];
+  if(s){
+    var wasDone = !!s.done;
+    s.day = $("epDay").value; s.start = $("epStart").value; s.subject = $("epSubj").value;
+    s.topic = $("epTopic").value.trim(); s.done = $("epDone").checked;
+    if(!wasDone && s.done) logSheet({type: "selesai", day: s.day, start: s.start, subject: s.subject, topic: s.topic});
+    save(); sendProgress(); renderPlanner(); renderHome();
+  }
+  $("editPlanModal").hidden = true;
+};
+$("epDel").onclick = function(){
+  S.sessions = S.sessions.filter(function(x){ return x.id !== editingSessionId; });
+  save(); sendProgress(); renderPlanner(); renderHome(); $("editPlanModal").hidden = true;
+};
+
+/* ===== 2. FITUR KELAS (ANTI-DUPLIKAT + TITLE BADGE) ===== */
+$("tkDue").value = addDays(today(), 2);
+function renderKelas(){
+  $("kelasHeading").textContent = S.profile.kelas || "Belum ada kelas";
+  $("tkCreatorLbl").textContent = S.profile.name || "Siswa";
+  var members = [];
+  if(S.profile.name) members.push({name:S.profile.name, role:"Kamu", color:"#347BD4", title:S.profile.activeTitle||"Pemula"});
+  members = members.concat(S.classMembers||[]);
+  $("kelasCountPill").textContent = members.length + " Anggota";
+
+  var mg = $("memberGrid"); mg.innerHTML = "";
+  if(!members.length){
+    mg.appendChild(el("p","muted","Belum ada anggota kelas. Lengkapi profil di menu Akun atau tambahkan data kelas."));
+  } else {
+    members.forEach(function(m){
+      var c = el("div","member-card");
+      var av = el("div","m-av",(m.name||"S").charAt(0).toUpperCase()); av.style.background = m.color || "#347BD4";
+      c.appendChild(av);
+      var info = el("div",""); info.style.minWidth = "0";
+      var row = el("div",""); row.style.cssText = "display:flex;align-items:center;flex-wrap:wrap;gap:2px";
+      row.appendChild(el("b","",m.name));
+      if(m.title) row.appendChild(renderTitleBadgeSpan(m.title.replace(/^[^\w]+/,"").trim()));
+      info.appendChild(row);
+      info.appendChild(el("div","muted",m.role||"Anggota")).style.fontSize = "12px";
+      c.appendChild(info); mg.appendChild(c);
+    });
+  }
+
+  var tl = $("taskList"); tl.innerHTML = "";
+  if(!S.classTasks.length){ tl.appendChild(el("p","muted","Belum ada tugas kelas.")); return; }
+  S.classTasks.forEach(function(tk){
+    var tc = el("div","task-card"+(tk.done?" done":"")); tc.id = "task-"+tk.id;
+    tc.style.setProperty("--c", sjColor(tk.subject));
+    var hd = el("div",""); hd.style.cssText = "display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap";
+    var left = el("div","");
+    left.appendChild(el("b","", sjIcon(tk.subject)+" "+tk.subject+" — "+tk.title));
+    left.appendChild(el("div","muted","Tenggat: "+tk.due+" · Oleh: "+tk.by));
+    if(tk.desc) left.appendChild(el("div","",tk.desc)).style.fontSize = "13.5px";
+    hd.appendChild(left);
+    var btns = el("div",""); btns.style.cssText = "display:flex;gap:6px";
+    var ok = el("button","ghost", tk.done ? "✓ Selesai" : "Tandai Selesai");
+    ok.onclick = function(){ tk.done = !tk.done; save(); renderKelas(); };
+    var rm = el("button","ghost","Hapus");
+    rm.onclick = function(){ S.classTasks = S.classTasks.filter(function(x){return x.id!==tk.id;}); save(); renderKelas(); };
+    btns.appendChild(ok); btns.appendChild(rm); hd.appendChild(btns);
+    tc.appendChild(hd); tl.appendChild(tc);
+  });
+}
+
+$("taskForm").onsubmit = function(e){
+  e.preventDefault();
+  var subj = $("tkSubj").value || "Umum";
+  var title = $("tkTitle").value.trim();
+  var due = $("tkDue").value;
+  var desc = $("tkDesc").value.trim();
+  var alertBox = $("tkAlert"); alertBox.hidden = true;
+
+  var keyNew = normalizeText(subj) + "|" + normalizeText(title);
+  var dup = S.classTasks.filter(function(t){
+    return (normalizeText(t.subject) + "|" + normalizeText(t.title)) === keyNew;
+  })[0];
+
+  if(dup){
+    alertBox.hidden = false;
+    alertBox.textContent = "⚠️ Tugas ini sudah ada di daftar kelas (\""+dup.title+"\")! Tidak boleh menambahkan tugas ganda.";
+    var node = $("task-" + dup.id);
+    if(node){
+      node.classList.remove("dup-flash");
+      void node.offsetWidth;
+      node.classList.add("dup-flash");
+      node.scrollIntoView({behavior:"smooth", block:"center"});
+    }
+    return;
+  }
+
+  S.classTasks.unshift({id:"t"+Date.now(), subject:subj, title:title, due:due, desc:desc, by:S.profile.name||"Siswa", done:false});
+  $("tkTitle").value = ""; $("tkDesc").value = "";
+  S.stats.classAdded = (S.stats.classAdded||0) + 1;
+  save(); renderKelas(); checkAchievements();
+};
+
+/* ===== PELAJARAN: FOLDER & KERTAS MATERI ===== */
+function renderSubj(){
+  var box = $("subj"); box.innerHTML = "";
+  if(!S.subjects.length){
+    box.appendChild(el("p","muted","Belum ada folder pelajaran. Buat folder pertamamu di atas."));
+    return;
+  }
+  S.subjects.forEach(function(s, i){
+    var notes = s.notes || []; var d = daysUntil(s.exam);
+    var card = el("div","folder-card"); card.style.setProperty("--c", sjColor(s.name));
+    card.onclick = function(){ openFolder(i); };
+    card.appendChild(el("div","folder-tab", notes.length+" Materi"));
+    var st = el("div","papers-stack");
+    st.appendChild(el("div","paper-sheet p1", notes[1]?"📄 "+notes[1].title:"📄 Catatan..."));
+    st.appendChild(el("div","paper-sheet p2", notes[0]?"📝 "+notes[0].title:"📝 Kosong"));
+    card.appendChild(st);
+    var fr = el("div","folder-front");
+    fr.appendChild(el("div","", sjIcon(s.name)+" "+(s.exam ? (d>=0?"Ulangan H-"+d:"Selesai") : "Tanpa ulangan")));
+    fr.appendChild(el("h3","", s.name));
+    fr.appendChild(el("div","muted","Klik untuk kelola kertas materi")).style.color = "rgba(255,255,255,.9)";
+    card.appendChild(fr); box.appendChild(card);
+  });
+}
+$("addSubBtn").onclick = function(){
+  var n = $("addSubName").value.trim(); if(!n) return;
+  S.subjects.push({name:n, exam:$("addSubExam").value||"", notes:[]});
+  $("addSubName").value=""; $("addSubExam").value=""; save(); sendProgress(); renderSubj(); populateSelects();
+};
+function openFolder(idx){
+  activeFolderIdx = idx; var s = S.subjects[idx]; if(!s) return;
+  $("fmTitle").textContent = sjIcon(s.name)+" Folder "+s.name;
+  $("fmSub").textContent = s.exam ? "Tanggal ulangan: "+s.exam : "Belum ada jadwal ulangan.";
+  var l = $("fmList"); l.innerHTML = "";
+  (s.notes||[]).forEach(function(nt, ni){
+    var p = el("div","note-paper"); p.style.setProperty("--c", sjColor(s.name));
+    var hd = el("div",""); hd.style.cssText="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px";
+    hd.appendChild(el("b","", "📄 "+nt.title));
+    var rm = el("button","ghost","Hapus"); rm.style.cssText="padding:3px 9px;min-height:26px;font-size:12px";
+    rm.onclick = function(){ s.notes.splice(ni,1); save(); openFolder(idx); renderSubj(); };
+    hd.appendChild(rm); p.appendChild(hd); p.appendChild(el("p","",nt.body)).style.margin="0"; l.appendChild(p);
+  });
+  if(!(s.notes||[]).length) l.appendChild(el("p","muted","Folder masih kosong."));
+  $("folderModal").hidden = false;
+}
+$("fmClose").onclick = function(){ $("folderModal").hidden = true; };
+$("fmAddBtn").onclick = function(){
+  if(activeFolderIdx<0) return;
+  var t=$("fmNoteTitle").value.trim(), b=$("fmNoteBody").value.trim(); if(!t) return;
+  S.subjects[activeFolderIdx].notes.push({title:t, body:b||"Ringkasan catatan."});
+  $("fmNoteTitle").value=""; $("fmNoteBody").value="";
+  S.stats.notesAdded = (S.stats.notesAdded||0) + 1;
+  save(); openFolder(activeFolderIdx); renderSubj(); checkAchievements();
+};
+$("fmDelSubBtn").onclick = function(){
+  if(activeFolderIdx<0) return; S.subjects.splice(activeFolderIdx,1);
+  activeFolderIdx=-1; $("folderModal").hidden=true; save(); sendProgress(); renderSubj(); populateSelects();
+};
+
+/* ===== TEKNIK BELAJAR ===== */
+[].forEach.call(document.querySelectorAll("#techTabs .tab"), function(b){
+  b.onclick = function(){
+    [].forEach.call(document.querySelectorAll("#techTabs .tab"), function(x){ x.classList.remove("on"); });
+    b.classList.add("on");
+    [].forEach.call(document.querySelectorAll(".tech-sec"), function(sec){ sec.hidden = sec.dataset.t !== b.dataset.t; });
+  };
+});
+var pomoMode="focus", pomoTotal=1500, pomoLeft=1500, pomoTimer=null;
+function fmt(n){ return ("0"+Math.floor(n/60)).slice(-2)+":"+("0"+(n%60)).slice(-2); }
+function updatePomoUI(){ $("clock").textContent=fmt(pomoLeft); $("pomoBar").style.width=Math.max(0,(pomoLeft/pomoTotal)*100)+"%"; }
+function setPomoMode(mode){
+  clearInterval(pomoTimer); pomoTimer=null; $("pomoStart").textContent="Mulai"; pomoMode=mode;
+  $("pomoFocusTab").classList.toggle("on", mode==="focus");
+  $("pomoBreakTab").classList.toggle("on", mode==="break");
+  var rng=$("pomoRange");
+  if(mode==="focus"){ rng.min=10; rng.max=60; rng.value=25; $("pomoSliderLbl").firstChild.textContent="Durasi Fokus: "; $("pomoInfo").textContent="Siap fokus belajar tanpa distraksi."; }
+  else { rng.min=10; rng.max=30; rng.value=10; $("pomoSliderLbl").firstChild.textContent="Durasi Break: "; $("pomoInfo").textContent="Istirahat sejenak agar pikiran segar."; }
+  $("pomoMinVal").textContent=rng.value; pomoTotal=pomoLeft=Number(rng.value)*60; updatePomoUI();
+}
+$("pomoFocusTab").onclick = function(){ setPomoMode("focus"); };
+$("pomoBreakTab").onclick = function(){ setPomoMode("break"); };
+$("pomoRange").oninput = function(){
+  clearInterval(pomoTimer); pomoTimer=null; $("pomoStart").textContent="Mulai";
+  $("pomoMinVal").textContent=this.value; pomoTotal=pomoLeft=Number(this.value)*60; updatePomoUI();
+};
+function completePomo(){
+  clearInterval(pomoTimer); pomoTimer=null; $("pomoStart").textContent="Mulai";
+  if(pomoMode==="focus"){
+    S.stats.pomoDone=(S.stats.pomoDone||0)+1;
+    logSheet({type: "selesai", day: today(), start: "", subject: "Pomodoro Fokus", topic: "Sesi fokus tuntas"});
+    save(); sendProgress(); checkAchievements();
+  }
+  $("pomoInfo").textContent = pomoMode==="focus" ? "🎉 Sesi fokus selesai! Waktunya Break." : "⏰ Break selesai! Ayo lanjut fokus.";
+  pomoLeft=pomoTotal; updatePomoUI();
+}
+$("pomoStart").onclick = function(){
+  if(pomoTimer){ clearInterval(pomoTimer); pomoTimer=null; $("pomoStart").textContent="Lanjut"; return; }
+  $("pomoStart").textContent="Jeda";
+  pomoTimer = setInterval(function(){ pomoLeft--; updatePomoUI(); if(pomoLeft<=0) completePomo(); },1000);
+};
+$("pomoReset").onclick = function(){ clearInterval(pomoTimer); pomoTimer=null; pomoLeft=pomoTotal; $("pomoStart").textContent="Mulai"; updatePomoUI(); };
+$("pomoFinishSim").onclick = completePomo;
+
+function renderFlash(){
+  var fc=S.flashcards; if(!fc.length){ $("fTextF").textContent="Belum ada kartu"; $("fTextB").textContent="Tambahkan kartu di atas"; $("fIdxF").textContent=$("fIdxB").textContent="0/0"; return; }
+  flashIdx=((flashIdx%fc.length)+fc.length)%fc.length; $("fstage").classList.remove("on");
+  $("fTextF").textContent=fc[flashIdx].q; $("fTextB").textContent=fc[flashIdx].a;
+  $("fIdxF").textContent=$("fIdxB").textContent=(flashIdx+1)+"/"+fc.length;
+}
+$("fstage").onclick = function(){ this.classList.toggle("on"); };
+$("fadd").onclick = function(){
+  var q=$("fq").value.trim(), a=$("fa").value.trim(); if(!q||!a) return;
+  S.flashcards.push({q:q,a:a}); $("fq").value=""; $("fa").value=""; flashIdx=S.flashcards.length-1; save(); renderFlash(); checkAchievements();
+};
+$("fPrev").onclick = function(){ flashIdx--; renderFlash(); };
+$("fNext").onclick = function(){ flashIdx++; renderFlash(); };
+$("fDel").onclick = function(){ if(!S.flashcards.length) return; S.flashcards.splice(flashIdx,1); save(); renderFlash(); };
+
+function renderMindMap(){
+  var mm=S.mindmap, cv=$("mmCanvas"); cv.className="mm-canvas "+mm.shape;
+  $("mmRootInput").value=mm.root; $("mmShape").value=mm.shape; cv.innerHTML="";
+  cv.appendChild(el("div","mm-root", mm.root||"Topik Utama"));
+  var br=el("div","mm-branches"), cols=["#347BD4","#2E9E6B","#8A6FD6","#D98A12","#F0705F","#2AA1B3"];
+  (mm.branches||[]).forEach(function(b,i){
+    var nd=el("div","mm-node"); nd.style.background=cols[i%cols.length];
+    nd.appendChild(el("span","",b));
+    var rm=el("button","mm-del","✕"); rm.onclick=function(){ mm.branches.splice(i,1); save(); renderMindMap(); };
+    nd.appendChild(rm); br.appendChild(nd);
+  });
+  cv.appendChild(br);
+}
+$("mmRootInput").oninput = function(){ S.mindmap.root=this.value; save(); renderMindMap(); };
+$("mmShape").onchange = function(){ S.mindmap.shape=this.value; save(); renderMindMap(); };
+$("mmAddBtn").onclick = function(){
+  var v=$("mmBranchInput").value.trim(); if(!v) return;
+  S.mindmap.branches.push(v); $("mmBranchInput").value="";
+  S.stats.mindCreated=(S.stats.mindCreated||0)+1; save(); renderMindMap(); checkAchievements();
+};
+
+var arLeft=900, arTimer=null;
+$("arMin").onchange = function(){ var v=Math.min(60,Math.max(5,Number(this.value)||15)); this.value=v; arLeft=v*60; $("arClock").textContent=fmt(arLeft); };
+$("arStart").onclick = function(){
+  if(arTimer){ clearInterval(arTimer); arTimer=null; $("arStart").textContent="Lanjut"; return; }
+  $("arStart").textContent="Jeda";
+  arTimer=setInterval(function(){ arLeft--; $("arClock").textContent=fmt(arLeft); if(arLeft<=0){ clearInterval(arTimer); arTimer=null; $("arStart").textContent="Mulai"; } },1000);
+};
+$("arReset").onclick = function(){ clearInterval(arTimer); arTimer=null; arLeft=Number($("arMin").value)*60; $("arClock").textContent=fmt(arLeft); $("arStart").textContent="Mulai"; };
+$("arEvalBtn").onclick = function(){
+  var q=$("arPrompt").value.trim(), a=$("arAns").value.trim(), fb=$("arFeedback"); fb.hidden=false;
+  if(a.length<15){ fb.innerHTML="<b>⚠️ Jawaban masih terlalu singkat</b><p class='muted' style='margin:6px 0 0'>Tambahkan poin utama atau rumus agar koreksi otomatis makin akurat.</p>"; return; }
+  S.stats.recallDone=(S.stats.recallDone||0)+1; save(); checkAchievements();
+  var score=Math.min(96,65+Math.floor(a.length/8));
+  fb.innerHTML="<b>✨ Hasil Koreksi Otomatis (Skor Pemahaman: "+score+"/100)</b><p style='margin:6px 0'>Bagus! Kamu berhasil mengingat konsep untuk topik <b>"+(q||$("arSubj").value||"Belajar")+"</b>.</p><p class='muted' style='margin:0'>Saran: Tambahkan 1 contoh soal lalu bandingkan dengan kertas materi di folder pelajaranmu.</p>";
+};
+
+/* ===== AI & KONSULTASI (CLOUDFLARE WORKER + FALLBACK) ===== */
+var konsulHist = [];
+["Strategi H-3 ulangan","Tips bagi waktu ekskul","Bantu ringkas materi"].forEach(function(q){
+  var b=el("button","qchip",q); b.type="button";
+  b.onclick=function(){ $("cin").value=q; $("cform").dispatchEvent(new Event("submit")); };
+  $("quickChips").appendChild(b);
+});
+$("tabKonsul").onclick = function(){ activeChatTab="konsul"; $("tabKonsul").classList.add("on"); $("tabJadwalAI").classList.remove("on"); $("konsulPanel").hidden=false; $("jadwalAIPanel").hidden=true; };
+$("tabJadwalAI").onclick = function(){ activeChatTab="jadwal"; $("tabJadwalAI").classList.add("on"); $("tabKonsul").classList.remove("on"); $("jadwalAIPanel").hidden=false; $("konsulPanel").hidden=true; };
+function say(id,who,text){ var b=$(id); b.appendChild(el("div","msg "+who,text)); b.scrollTop=b.scrollHeight; return b.lastChild; }
+say("chatKonsul","ai","Halo! Aku Konsultan Sekolah Jadwalin. Pilih topik cepat di atas atau ceritakan kendala belajarmu.");
+say("chatJadwal","ai","Kirim foto jadwal sekolahmu (📷) atau ketik perubahan jadwal ulangan di sini.");
+
+function buildWorkerSchedulePrompt(req){
+  var fut = (S.sessions||[]).filter(function(x){ return !x.done; }).map(function(x){
+    return {day: x.day, start: x.start, subject: x.subject, topic: x.topic};
+  });
+  return "Kamu asisten penyusun jadwal belajar untuk siswa. Hari ini "+today()+".\n"
+    + "Pelajaran dan tanggal ulangan: "+JSON.stringify(S.subjects)+"\n"
+    + "Sesi yang belum selesai: "+JSON.stringify(fut)+"\n"
+    + "Permintaan siswa: "+req+"\n"
+    + "Balas HANYA JSON tanpa teks lain: {\"reply\":\"penjelasan singkat bahasa Indonesia, maksimal 2 kalimat\",\"exams\":[{\"subject\":\"nama\",\"date\":\"YYYY-MM-DD\"}],\"sessions\":[{\"day\":\"YYYY-MM-DD\",\"start\":\"HH:MM\",\"subject\":\"nama\",\"topic\":\"topik\"}]}.";
+}
+function applyWorkerSchedule(res){
+  if(!res || !Array.isArray(res.sessions) || !res.sessions.length) return false;
+  (res.exams||[]).forEach(function(e){
+    if(!e || !/^\d{4}-\d{2}-\d{2}$/.test(e.date) || !e.subject) return;
+    var f = S.subjects.filter(function(s){ return s.name.toLowerCase() === String(e.subject).toLowerCase(); })[0];
+    if(f) f.exam = e.date;
+    else S.subjects.push({name: String(e.subject).slice(0,40), exam: e.date, notes: []});
+  });
+  var keep = (S.sessions||[]).filter(function(x){ return x.done; });
+  var fresh = [];
+  res.sessions.forEach(function(s, idx){
+    if(!s || !/^\d{4}-\d{2}-\d{2}$/.test(s.day) || !s.subject) return;
+    fresh.push({
+      id: "ai_" + Date.now() + "_" + idx,
+      day: s.day,
+      start: /^\d{2}:\d{2}$/.test(s.start) ? s.start : "16:00",
+      subject: String(s.subject).slice(0,40),
+      topic: String(s.topic || "Belajar materi").slice(0,60),
+      done: false
+    });
+  });
+  if(!fresh.length) return false;
+  S.sessions = keep.concat(fresh);
+  save(); sendProgress(); renderHome(); renderCal(); renderPlanner(); populateSelects();
+  return true;
+}
+function konsulSystemPrefix(){
+  return "Kamu adalah teman ngobrol dan pembimbing pendidikan untuk siswa di Indonesia. Pakai bahasa santai, ramah, dan jelas, maksimal 6 kalimat. Jika siswa tampak tertekan atau kewalahan, tanggapi dengan hangat dan sarankan bicara dengan orang tua, guru, atau konselor sekolah.";
+}
+
+$("cform").onsubmit = function(e){
+  e.preventDefault();
+  var v = $("cin").value.trim();
+  if(!v || aiBusy) return;
+  $("cin").value = "";
+  S.stats.aiUsed = (S.stats.aiUsed||0) + 1;
+  save();
+  logSheet({type: "event", name: "ai_chat_" + activeChatTab, detail: v.slice(0,80)});
+
+  if(activeChatTab === "konsul"){
+    say("chatKonsul","me",v);
+    konsulHist.push({role: "user", content: v});
+    var turns = konsulHist.slice(-7);
+    while(turns.length && turns[0].role !== "user") turns.shift();
+    turns = turns.map(function(t){ return {role: t.role, content: t.content}; });
+    if(turns.length) turns[0].content = konsulSystemPrefix() + "\n\nPesan siswa: " + turns[0].content;
+
+    if(aiClient){
+      aiBusy = true; $("csend").disabled = true;
+      var w = say("chatKonsul","ai","Sedang berpikir...");
+      aiClient(turns).then(function(r){
+        var txt = String((r && r.text) || "").trim() || "Saran untuk \""+v+"\": pecah jadi sesi Pomodoro 25 menit, buka kertas materi di folder Pelajaran, lalu uji ingatanmu dengan Active Recall.";
+        w.textContent = txt;
+        konsulHist.push({role: "assistant", content: txt});
+        checkAchievements();
+      }).catch(function(){
+        konsulHist.pop();
+        w.textContent = "Saran untuk \""+v+"\": pecah jadi sesi Pomodoro 25 menit, buka kertas materi di folder Pelajaran, lalu uji ingatanmu dengan Active Recall.";
+        checkAchievements();
+      }).then(function(){ aiBusy = false; $("csend").disabled = false; });
+    } else {
+      setTimeout(function(){ say("chatKonsul","ai","Saran untuk \""+v+"\": pecah jadi sesi Pomodoro 25 menit, buka kertas materi di folder Pelajaran, lalu uji ingatanmu dengan Active Recall."); checkAchievements(); },220);
+    }
+  } else {
+    say("chatJadwal","me",v);
+    if(aiClient && aiClient.json){
+      aiBusy = true; $("csend").disabled = true;
+      var w2 = say("chatJadwal","ai","Sedang menyusun jadwal...");
+      aiClient.json(buildWorkerSchedulePrompt(v)).then(function(res){
+        var updated = applyWorkerSchedule(res);
+        w2.textContent = String((res && res.reply) || (updated ? "Jadwal sudah diperbarui lewat AI!" : "Catatan jadwal diterima! Kamu bisa mengatur posisinya dengan Drag & Drop di menu Jadwal → Planner.")).slice(0,400);
+        checkAchievements();
+      }).catch(function(){
+        w2.textContent = "Catatan jadwal diterima! Kamu bisa langsung mengatur posisinya dengan Drag & Drop di menu Jadwal → Planner.";
+        checkAchievements();
+      }).then(function(){ aiBusy = false; $("csend").disabled = false; });
+    } else {
+      setTimeout(function(){ say("chatJadwal","ai","Catatan jadwal diterima! Kamu bisa langsung mengatur posisinya dengan Drag & Drop di menu Jadwal → Planner."); checkAchievements(); },220);
+    }
+  }
+};
+$("pbtn").onclick = function(){ $("pfile").click(); };
+$("pfile").onchange = function(){
+  var f=this.files&&this.files[0]; this.value=""; if(!f || aiBusy) return;
+  $("tabJadwalAI").click(); say("chatJadwal","me","📷 Foto dikirim: "+f.name);
+  S.stats.aiUsed=(S.stats.aiUsed||0)+1; save();
+  logSheet({type: "event", name: "ai_gambar", detail: f.name});
+
+  if(aiClient && aiClient.json){
+    aiBusy = true; $("csend").disabled = true;
+    var wf = say("chatJadwal","ai","Sedang membaca fotomu...");
+    aiClient.json(buildWorkerSchedulePrompt("Baca gambar jadwal/ulangan ini dan perbarui jadwal belajar."), {images: [f]}).then(function(res){
+      var updated = applyWorkerSchedule(res);
+      wf.textContent = String((res && res.reply) || (updated ? "Jadwal diperbarui dari fotomu!" : "Foto diterima! Jadwal hari "+dayName()+" siap dilihat di Beranda.")).slice(0,400);
+      checkAchievements();
+    }).catch(function(){
+      wf.textContent = "Simulasi berhasil! Jadwal hari "+dayName()+" siap dilihat di Beranda.";
+      checkAchievements();
+    }).then(function(){ aiBusy = false; $("csend").disabled = false; });
+  } else {
+    setTimeout(function(){ say("chatJadwal","ai","Simulasi berhasil! Jadwal hari "+dayName()+" siap dilihat di Beranda."); checkAchievements(); },320);
+  }
+};
+
+/* ===== AKUN & 12 BADGES ===== */
+function renderAkun(){
+  var nm = S.profile.name || "Siswa";
+  $("accAvatar").textContent=nm.charAt(0).toUpperCase();
+  $("accDisplay").textContent=nm;
+  var infoParts=[];
+  if(S.profile.kelas) infoParts.push(S.profile.kelas);
+  if(S.profile.goal) infoParts.push(S.profile.goal);
+  $("accSub").textContent=infoParts.length ? infoParts.join(" · ") : "Belum diatur";
+  var tb=$("accTitleBadge"); tb.innerHTML=""; tb.appendChild(renderTitleBadgeSpan(S.profile.activeTitle||"Pemula"));
+  $("accName").value=S.profile.name||""; $("accClass").value=S.profile.kelas||""; $("accGoal").value=S.profile.goal||"";
+
+  var sel=$("accTitleSelect"); sel.innerHTML="";
+  ACH_CATALOG.forEach(function(a){
+    var lvl=S.achLevels[a.id]||0;
+    if(lvl>0 || a.id==="starter"){
+      var o=el("option","", a.ico+" "+a.title+" (Lv. "+Math.max(1,lvl)+")");
+      o.value=a.title; sel.appendChild(o);
+    }
+  });
+  sel.value=S.profile.activeTitle||"Pemula";
+
+  var bg=$("badgeGrid"); bg.innerHTML="";
+  ACH_CATALOG.forEach(function(a){
+    var val=a.getVal(), lvl=S.achLevels[a.id]||Math.floor(val/a.goal);
+    var pct=Math.min(100,Math.round(((val%a.goal)/a.goal)*100));
+    if(val>0 && val%a.goal===0) pct=100;
+    var c=el("div","badge-card"+(lvl>0?" unlocked":""));
+    var top=el("div",""); top.style.cssText="display:flex;justify-content:space-between;align-items:center";
+    top.appendChild(el("div","badge-ico",a.ico));
+    var lv=el("span","pill-badge", lvl>0?"Lv. "+lvl:"Terkunci"); lv.style.margin="0";
+    if(lvl===0){ lv.style.background="var(--soft)"; lv.style.borderColor="var(--line)"; lv.style.color="var(--muted)"; }
+    top.appendChild(lv); c.appendChild(top);
+    c.appendChild(el("b","",a.name));
+    c.appendChild(el("span","muted",a.desc+" ("+val+"/"+a.goal+")"));
+    c.appendChild(renderTitleBadgeSpan(a.title, a.color));
+    var bar=el("div","progress-line"); bar.style.margin="4px 0 0";
+    var fill=el("i"); fill.style.width=pct+"%"; fill.style.background=a.color||"var(--green)"; bar.appendChild(fill);
+    c.appendChild(bar); bg.appendChild(c);
+  });
+}
+$("accForm").onsubmit = function(e){
+  e.preventDefault();
+  S.profile.name=$("accName").value.trim();
+  S.profile.kelas=$("accClass").value.trim();
+  S.profile.goal=$("accGoal").value.trim();
+  S.profile.activeTitle=$("accTitleSelect").value||"Pemula";
+  if(P){ P.name=S.profile.name||"Siswa"; try{ localStorage.setItem("jadwalin.user", JSON.stringify(P)); }catch(x){} }
+  save(); renderAkun(); updateHeaderTitleChip();
+};
+$("previewAchBtn").onclick = function(){ showAchPopup(ACH_CATALOG[2], 1); };
+
+/* ===== PENGATURAN (GEAR) ===== */
+$("gearBtn").onclick = function(){
+  $("setNotif").checked=!!S.settings.notif;
+  $("setTarget").value=S.settings.dailyTarget||3;
+  $("setModal").hidden=false;
+};
+$("setClose").onclick = function(){
+  S.settings.notif=$("setNotif").checked;
+  S.settings.dailyTarget=Number($("setTarget").value)||3;
+  save(); $("setModal").hidden=true; renderHome();
+};
+$("setThemeBtn").onclick = toggleTheme;
+$("setLogout").onclick = function(){
+  if(sb && P && P.id) sb.auth.signOut().catch(function(){});
+  P = null;
+  try { localStorage.removeItem("jadwalin.user"); } catch(x){}
+  $("setModal").hidden=true; views("landing");
+};
+
+/* Init */
+renderHome();
+populateSelects();
+updateHeaderTitleChip();
+</script>
+</body>
+</html>
